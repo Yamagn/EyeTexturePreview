@@ -1,0 +1,12 @@
+{
+  "name": "com.yamagen.eyetexturepreview",
+  "displayName": "Eye Texture Preview",
+  "version": "1.0.0",
+  "description": "A simple preview tool for eye textures in Unity.",
+  "author": {
+    "name": "Yamagen"
+  },
+  "vpmDependencies": {},
+  "legacyFolders": {},
+  "unity": "2022.3.22f1"
+}
