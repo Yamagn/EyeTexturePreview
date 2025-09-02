@@ -10,13 +10,15 @@ public class EyeTexturePreviewEditor : EditorWindow
 {
     // ... (member variables) ...
     private SkinnedMeshRenderer targetRenderer;
-    private DefaultAsset textureFolder;
     private List<Texture2D> eyeTextures = new List<Texture2D>();
+    private List<GUIContent> _textureListForDisplay = new List<GUIContent>();
     private Vector2 scrollPosition;
 
     private Texture originalTexture;
     private float originalUseTexValue;
     private bool isPreviewing = false;
+    private bool _wasTextureOriginallySet = false; // Flag to check if texture existed before preview
+    private bool _isPreviewingDisabledState = false; // Flag for when previewing the 'disabled' state
 
     private int selectedMaterialIndex = 0;
     private string[] materialNames = new string[0];
@@ -37,18 +39,35 @@ public class EyeTexturePreviewEditor : EditorWindow
     private string TargetPropertyName => propertyInternalNames[selectedPropertyIndex];
     private string UseTargetPropertyName => "_Use" + TargetPropertyName.Substring(1); // e.g. _UseMain2ndTex
 
+    // Folder paths per property
+    private string[] _textureFolderPaths = new string[3];
+
+    // Overwrite Warning Settings
+    private const string ShowOverwriteWarningKey = "EyeTexturePreview.ShowOverwriteWarning";
+    private bool _showOverwriteWarning = true;
+
     [MenuItem("Yamagen/Eye Texture Preview")]
     public static void ShowWindow()
     {
         EyeTexturePreviewEditor window = GetWindow<EyeTexturePreviewEditor>("アイテクスチャ プレビュー");
         window.minSize = new Vector2(800, 600);
     }
+    
+    private void OnEnable()
+    {
+        _showOverwriteWarning = EditorPrefs.GetBool(ShowOverwriteWarningKey, true);
+        for (int i = 0; i < propertyInternalNames.Length; i++)
+        {
+            _textureFolderPaths[i] = EditorPrefs.GetString(GetFolderPrefKey(i), string.Empty);
+        }
+        LoadTextures();
+    }
 
     private void OnGUI()
     {
         GUILayout.Label("アイテクスチャ プレビューツール", EditorStyles.boldLabel);
         EditorGUILayout.HelpBox("1. RendererとTexture Folderをセットします.\n" +
-                            "2. 「プレビューを生成」ボタンでプレビューを生成します.\n" +
+                            "2. 「プレビューを生成」ボタンでプレビューを生成します。\n" +
                             "3. 生成されたプレビューをクリックするとSceneに適用、右に拡大表示されます。", MessageType.Info);
 
         EditorGUI.BeginChangeCheck();
@@ -63,10 +82,17 @@ public class EyeTexturePreviewEditor : EditorWindow
             selectedMaterialIndex = EditorGUILayout.Popup("Target Material", selectedMaterialIndex, materialNames);
         }
 
+        // Texture Folder Object Field
+        string currentFolderPath = _textureFolderPaths[selectedPropertyIndex];
+        DefaultAsset currentFolderAsset = string.IsNullOrEmpty(currentFolderPath) ? null : AssetDatabase.LoadAssetAtPath<DefaultAsset>(currentFolderPath);
+
         EditorGUI.BeginChangeCheck();
-        textureFolder = (DefaultAsset)EditorGUILayout.ObjectField("Texture Folder", textureFolder, typeof(DefaultAsset), false);
+        DefaultAsset newFolderAsset = (DefaultAsset)EditorGUILayout.ObjectField("Texture Folder", currentFolderAsset, typeof(DefaultAsset), false);
         if (EditorGUI.EndChangeCheck())
         {
+            string newPath = newFolderAsset != null ? AssetDatabase.GetAssetPath(newFolderAsset) : string.Empty;
+            _textureFolderPaths[selectedPropertyIndex] = newPath;
+            EditorPrefs.SetString(GetFolderPrefKey(selectedPropertyIndex), newPath);
             LoadTextures();
             ClearGeneratedPreviews();
         }
@@ -76,13 +102,24 @@ public class EyeTexturePreviewEditor : EditorWindow
         if (advancedSettingsFoldout)
         {
             EditorGUI.indentLevel++;
+            
+            EditorGUI.BeginChangeCheck();
             int newPropertyIndex = EditorGUILayout.Popup("Target Property", selectedPropertyIndex, propertyDisplayNames);
-            if (newPropertyIndex != selectedPropertyIndex)
+            if (EditorGUI.EndChangeCheck())
             {
-                // Revert current preview before changing the target property
                 RevertTexture();
                 selectedPropertyIndex = newPropertyIndex;
+                LoadTextures(); // Reload textures for the new property
+                ClearGeneratedPreviews();
             }
+            
+            EditorGUI.BeginChangeCheck();
+            _showOverwriteWarning = EditorGUILayout.Toggle("上書き前に確認する", _showOverwriteWarning);
+            if (EditorGUI.EndChangeCheck())
+            {
+                EditorPrefs.SetBool(ShowOverwriteWarningKey, _showOverwriteWarning);
+            }
+            
             EditorGUI.indentLevel--;
         }
 
@@ -110,18 +147,42 @@ public class EyeTexturePreviewEditor : EditorWindow
         // Left Pane
         scrollPosition = EditorGUILayout.BeginScrollView(scrollPosition, GUILayout.Width(240));
         int gridWidth = 2;
-        List<Texture2D> displayList = generatedPreviews.Count > 0 ? generatedPreviews : eyeTextures;
-        int newSelection = GUILayout.SelectionGrid(selectedGridIndex, displayList.ToArray(), gridWidth, GetGridStyle());
-        if (newSelection != selectedGridIndex)
+        int newSelection = -1;
+
+        if (generatedPreviews.Count > 0)
         {
-            selectedGridIndex = newSelection;
-            if (generatedPreviews.Count > 0 && selectedGridIndex >= 0 && selectedGridIndex < generatedPreviews.Count)
+            newSelection = GUILayout.SelectionGrid(selectedGridIndex, generatedPreviews.ToArray(), gridWidth, GetGridStyle());
+            if (newSelection != selectedGridIndex)
             {
+                selectedGridIndex = newSelection;
                 selectedPreviewTexture = generatedPreviews[selectedGridIndex];
+                if (selectedGridIndex == 0)
+                {
+                    PreviewDisabledState();
+                }
+                else
+                {
+                    PreviewTexture(eyeTextures[selectedGridIndex - 1]);
+                }
             }
-            if(selectedGridIndex >= 0 && selectedGridIndex < eyeTextures.Count)
+        }
+        else
+        {
+            newSelection = GUILayout.SelectionGrid(selectedGridIndex, _textureListForDisplay.ToArray(), gridWidth, GetGridStyle());
+            if (newSelection != selectedGridIndex)
             {
-                PreviewTexture(eyeTextures[selectedGridIndex]);
+                selectedGridIndex = newSelection;
+                if (selectedGridIndex == 0)
+                {
+                    PreviewDisabledState();
+                    selectedPreviewTexture = null; 
+                }
+                else if (selectedGridIndex > 0 && (selectedGridIndex - 1) < eyeTextures.Count)
+                {
+                    Texture2D tex = eyeTextures[selectedGridIndex - 1];
+                    PreviewTexture(tex);
+                    selectedPreviewTexture = tex;
+                }
             }
         }
         EditorGUILayout.EndScrollView();
@@ -146,6 +207,12 @@ public class EyeTexturePreviewEditor : EditorWindow
                 RevertTexture();
             }
         }
+    }
+
+    private string GetFolderPrefKey(int index)
+    {
+        if (index < 0 || index >= propertyInternalNames.Length) return string.Empty;
+        return $"EyeTexturePreview.TextureFolder.{propertyInternalNames[index]}";
     }
 
     private void UpdateMaterialList()
@@ -182,6 +249,19 @@ public class EyeTexturePreviewEditor : EditorWindow
 
     private void ResetZoomAndPan() { zoomLevel = 1.0f; panOffset = Vector2.zero; Repaint(); }
 
+    private Texture2D RenderPreview(Camera cam, Material mat)
+    {
+        SceneView.RepaintAll();
+        cam.Render();
+        RenderTexture rt = cam.targetTexture;
+        Texture2D screenshot = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
+        RenderTexture.active = rt;
+        screenshot.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
+        screenshot.Apply();
+        RenderTexture.active = null;
+        return screenshot;
+    }
+
     private void GeneratePreviews()
     {
         Material mat = GetTargetMaterial();
@@ -205,21 +285,24 @@ public class EyeTexturePreviewEditor : EditorWindow
         Texture originalTexForGeneration = mat.GetTexture(TargetPropertyName);
         float originalUseValue = 0f;
         bool hasUseProp = mat.HasProperty(UseTargetPropertyName);
-        if(hasUseProp) { originalUseValue = mat.GetFloat(UseTargetPropertyName); mat.SetFloat(UseTargetPropertyName, 1f); }
+        if(hasUseProp) { originalUseValue = mat.GetFloat(UseTargetPropertyName); }
 
+        // 1. Generate preview for the disabled state
+        EditorUtility.DisplayProgressBar("プレビュー生成中", "無効状態を生成中...", 0f);
+        if(hasUseProp) { mat.SetFloat(UseTargetPropertyName, 0f); }
+        mat.SetTexture(TargetPropertyName, null);
+        generatedPreviews.Add(RenderPreview(cam, mat));
+
+        // 2. Generate previews for each texture
+        if(hasUseProp) { mat.SetFloat(UseTargetPropertyName, 1f); }
         for (int i = 0; i < eyeTextures.Count; i++)
         {
-            EditorUtility.DisplayProgressBar("プレビュー生成中", "処理中: " + eyeTextures[i].name + "...", (float)i / eyeTextures.Count);
+            EditorUtility.DisplayProgressBar("プレビュー生成中", "処理中: " + eyeTextures[i].name + "...", (float)(i + 1) / (eyeTextures.Count + 1));
             mat.SetTexture(TargetPropertyName, eyeTextures[i]);
-            SceneView.RepaintAll();
-            cam.Render();
-            Texture2D screenshot = new Texture2D(rt.width, rt.height, TextureFormat.RGB24, false);
-            RenderTexture.active = rt;
-            screenshot.ReadPixels(new Rect(0, 0, rt.width, rt.height), 0, 0);
-            screenshot.Apply();
-            RenderTexture.active = null;
-            generatedPreviews.Add(screenshot);
+            generatedPreviews.Add(RenderPreview(cam, mat));
         }
+        
+        // 3. Cleanup
         mat.SetTexture(TargetPropertyName, originalTexForGeneration);
         if(hasUseProp) { mat.SetFloat(UseTargetPropertyName, originalUseValue); }
         
@@ -233,7 +316,7 @@ public class EyeTexturePreviewEditor : EditorWindow
 
     private void SaveSelectedPreview()
     {
-        string defaultName = eyeTextures[selectedGridIndex].name + ".png";
+        string defaultName = (selectedGridIndex == 0) ? "Disabled.png" : eyeTextures[selectedGridIndex - 1].name + ".png";
         string path = EditorUtility.SaveFilePanel("選択中のプレビューを保存", "", defaultName, "png");
         if (string.IsNullOrEmpty(path)) return;
         byte[] pngData = selectedPreviewTexture.EncodeToPNG();
@@ -241,41 +324,131 @@ public class EyeTexturePreviewEditor : EditorWindow
         EditorUtility.DisplayDialog("成功", "プレビューを保存しました: " + path, "OK");
     }
 
-    private GUIStyle GetGridStyle() { /* ... unchanged ... */ GUIStyle style = new GUIStyle(GUI.skin.button); style.imagePosition = ImagePosition.ImageAbove; style.fixedWidth = 100; style.fixedHeight = 100; return style; }
-    private void LoadTextures() { /* ... unchanged ... */ eyeTextures.Clear(); if (textureFolder == null) return; string folderPath = AssetDatabase.GetAssetPath(textureFolder); if (!Directory.Exists(folderPath)) return; string[] guids = AssetDatabase.FindAssets("t:Texture2D", new[] { folderPath }); foreach (string guid in guids) { string path = AssetDatabase.GUIDToAssetPath(guid); Texture2D texture = AssetDatabase.LoadAssetAtPath<Texture2D>(path); if (texture != null) eyeTextures.Add(texture); } }
+    private GUIStyle GetGridStyle() { GUIStyle style = new GUIStyle(GUI.skin.button); style.imagePosition = ImagePosition.ImageAbove; style.fixedWidth = 100; style.fixedHeight = 100; return style; }
+    
+    private void UpdateTextureDisplayList()
+    {
+        _textureListForDisplay.Clear();
+        _textureListForDisplay.Add(new GUIContent("無効", "テクスチャを無効化します"));
+        foreach(var tex in eyeTextures)
+        {
+            _textureListForDisplay.Add(new GUIContent(tex));
+        }
+    }
+
+    private void LoadTextures() 
+    {
+        eyeTextures.Clear();
+        if (selectedPropertyIndex < 0 || selectedPropertyIndex >= _textureFolderPaths.Length) 
+        {
+            UpdateTextureDisplayList();
+            return;
+        }
+        string folderPath = _textureFolderPaths[selectedPropertyIndex];
+        if (string.IsNullOrEmpty(folderPath) || !Directory.Exists(folderPath))
+        {
+            UpdateTextureDisplayList();
+            return;
+        }
+
+        string[] guids = AssetDatabase.FindAssets("t:Texture2D", new[] { folderPath });
+        foreach (string guid in guids)
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            Texture2D texture = AssetDatabase.LoadAssetAtPath<Texture2D>(path);
+            if (texture != null) eyeTextures.Add(texture);
+        }
+        UpdateTextureDisplayList();
+    }
+
+    private void StartPreview()
+    {
+        if (isPreviewing) return;
+        Material mat = GetTargetMaterial();
+        if (mat == null) return;
+        if (!mat.HasProperty(TargetPropertyName))
+        {
+            EditorUtility.DisplayDialog("エラー", $"選択中のマテリアルに{TargetPropertyName}プロパティがありません。", "OK");
+            return;
+        }
+        originalTexture = mat.GetTexture(TargetPropertyName);
+        _wasTextureOriginallySet = originalTexture != null;
+        if (mat.HasProperty(UseTargetPropertyName))
+        {
+            originalUseTexValue = mat.GetFloat(UseTargetPropertyName);
+        }
+        isPreviewing = true;
+    }
+
+    private void PreviewDisabledState()
+    {
+        _isPreviewingDisabledState = true;
+        Material mat = GetTargetMaterial();
+        if (mat == null) return;
+        
+        StartPreview();
+        if(mat.HasProperty(UseTargetPropertyName)) mat.SetFloat(UseTargetPropertyName, 0f);
+        mat.SetTexture(TargetPropertyName, null);
+    }
 
     private void PreviewTexture(Texture2D newTexture)
     {
+        _isPreviewingDisabledState = false;
         Material mat = GetTargetMaterial();
         if (mat == null) return;
 
-        if (!isPreviewing)
-        {
-            if (mat.HasProperty(TargetPropertyName))
-            {
-                originalTexture = mat.GetTexture(TargetPropertyName);
-                if (mat.HasProperty(UseTargetPropertyName))
-                {
-                    originalUseTexValue = mat.GetFloat(UseTargetPropertyName);
-                    mat.SetFloat(UseTargetPropertyName, 1f);
-                }
-                isPreviewing = true;
-            }
-            else
-            {
-                EditorUtility.DisplayDialog("エラー", $"選択中のマテリアルに{TargetPropertyName}プロパティがありません。", "OK");
-                return;
-            }
-        }
+        StartPreview();
+        if(mat.HasProperty(UseTargetPropertyName)) mat.SetFloat(UseTargetPropertyName, 1f);
         mat.SetTexture(TargetPropertyName, newTexture);
     }
 
     private void ApplyTexture()
     {
         if (!isPreviewing) return;
-        originalTexture = null;
+
+        if (_wasTextureOriginallySet && _showOverwriteWarning)
+        {
+            int dialogResult = EditorUtility.DisplayDialogComplex(
+                "テクスチャの上書き確認",
+                "既にテクスチャが設定されています。上書きしますか？",
+                "はい",
+                "いいえ",
+                "はい（今後確認しない）");
+
+            switch (dialogResult)
+            {
+                case 0: // はい
+                    FinalizeApply();
+                    break;
+                case 1: // いいえ
+                    return;
+                case 2: // はい（今後確認しない）
+                    _showOverwriteWarning = false;
+                    EditorPrefs.SetBool(ShowOverwriteWarningKey, _showOverwriteWarning);
+                    FinalizeApply();
+                    break;
+            }
+        }
+        else
+        {
+            FinalizeApply();
+        }
+    }
+
+    private void FinalizeApply()
+    {
+        Material mat = GetTargetMaterial();
+        if (mat != null && _isPreviewingDisabledState)
+        {
+            if(mat.HasProperty(UseTargetPropertyName)) mat.SetFloat(UseTargetPropertyName, 0f);
+            mat.SetTexture(TargetPropertyName, null);
+        }
+
+        originalTexture = null; 
         isPreviewing = false;
-        EditorUtility.DisplayDialog("成功", "テクスチャを適用しました。", "OK");
+        _wasTextureOriginallySet = false;
+        _isPreviewingDisabledState = false;
+        EditorUtility.DisplayDialog("成功", "設定を適用しました。", "OK");
     }
 
     private void RevertTexture()
@@ -284,7 +457,7 @@ public class EyeTexturePreviewEditor : EditorWindow
         Material mat = GetTargetMaterial();
         if (mat != null)
         {
-            if(originalTexture != null) mat.SetTexture(TargetPropertyName, (Texture)originalTexture);
+            mat.SetTexture(TargetPropertyName, (Texture)originalTexture);
             if(mat.HasProperty(UseTargetPropertyName))
             {
                 mat.SetFloat(UseTargetPropertyName, originalUseTexValue);
@@ -292,6 +465,8 @@ public class EyeTexturePreviewEditor : EditorWindow
         }
         originalTexture = null;
         isPreviewing = false;
+        _wasTextureOriginallySet = false;
+        _isPreviewingDisabledState = false;
     }
 
     private void ClearGeneratedPreviews()

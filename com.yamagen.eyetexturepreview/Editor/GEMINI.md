@@ -17,3 +17,6 @@ EditorUtility.DisplayDialog("Title", "Line 1
 Line 2", "OK");
 ```
 
+## 返答言語について
+
+返答は常に日本語で行うこと。
